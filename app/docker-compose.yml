@@ -1,0 +1,26 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./soundfonts:/opt/soundfonts:ro
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      SOUNDFONT_PATH: /opt/soundfonts/GeneralUser.sf2
+    depends_on:
+      - redis
+  worker:
+    build: .
+    command: celery -A worker.celery worker --loglevel=INFO
+    volumes:
+      - ./data:/app/data
+      - ./soundfonts:/opt/soundfonts:ro
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      SOUNDFONT_PATH: /opt/soundfonts/GeneralUser.sf2
+    depends_on:
+      - redis
+  redis:
+    image: redis:7-alpine
