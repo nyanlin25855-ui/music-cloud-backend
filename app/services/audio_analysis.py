@@ -56,11 +56,11 @@ def analyze_audio(path: Path, lyrics: str = "") -> dict:
         
 
 
-        # Render Free has limited CPU/RAM. Analyse only the first 90 seconds so
+        # Support full songs up to 10 minutes, including 7-minute recordings.
 
-        # a long phone recording cannot hold the background job at 15% forever.
+        # The faster STFT path keeps this practical on the Render Free CPU.
 
-        y, sr = librosa.load(path, sr=22050, mono=True, duration=90.0)
+        y, sr = librosa.load(path, sr=22050, mono=True, duration=600.0)
         
         result["duration_seconds"] = round(float(librosa.get_duration(y=y, sr=sr)), 3)
         
