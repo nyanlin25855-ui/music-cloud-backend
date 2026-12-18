@@ -54,49 +54,75 @@ def analyze_audio(path: Path, lyrics: str = "") -> dict:
         
         import librosa
         
+        import numpy as np
+        
 
 
-        # Analyse the complete song up to the API's 7-minute upload limit.
+        sr = 11025
+        
+        window_seconds = 20.0
+        
+        duration = float(librosa.get_duration(path=str(path)))
+        
+        total = min(duration, 420.0)
+        
+        result["duration_seconds"] = round(total, 3)
+        
+        result["sample_rate"] = sr
+        
 
-        # 11.025 kHz is enough for vocal key/BPM estimation and keeps Render
 
-        # Free memory/CPU usage manageable.
+        # Scan short windows across the complete song. This avoids the heavy
 
-        y, sr = librosa.load(path, sr=11025, mono=True, duration=420.0)
-        
-        result["duration_seconds"] = round(float(librosa.get_duration(y=y, sr=sr)), 3)
-        
-        result["sample_rate"] = int(sr)
-        
-        # Beat tracking on the first minute is a stable, fast BPM estimate;
+        # seven-minute STFT array that stalls small Render Free instances.
 
-        # chroma below still uses the complete uploaded song for global key.
+        starts = list(np.arange(0.0, max(total - window_seconds, 0.0) + 0.01, window_seconds)) or [0.0]
+        
+        profiles = []
+        
+        bpm_values = []
+        
+        for start in starts:
+            
+            y, _ = librosa.load(path, sr=sr, mono=True, offset=float(start), duration=window_seconds)
+            
+            if len(y) < sr * 2:
+                
+                continue
+                
+            chroma = librosa.feature.chroma_stft(y=y, sr=sr, n_fft=2048, hop_length=1024)
+            
+            profiles.append(chroma.mean(axis=1))
+            
+            if len(bpm_values) < 3 and (start == starts[0] or start >= total * 0.45):
+                
+                tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
+                
+                bpm_values.append(float(tempo[0] if hasattr(tempo, "__len__") else tempo))
+                
 
-        tempo_y = y[: min(len(y), sr * 60)]
-        
-        tempo, _ = librosa.beat.beat_track(y=tempo_y, sr=sr)
-        
-        result["bpm"] = round(float(tempo[0] if hasattr(tempo, "__len__") else tempo), 1)
-        
-        # STFT chroma is much faster than chroma_cqt and uses the complete song.
 
-        chroma = librosa.feature.chroma_stft(y=y, sr=sr, n_fft=2048, hop_length=512)
-        
-        profile = chroma.mean(axis=1)
-        
-        names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-        
-        major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
-        
-        scores = [sum(profile[p] * major[(p-r) % 12] for p in range(12)) for r in range(12)]
-        
-        root = max(range(12), key=lambda i: scores[i])
-        
-        result["key"] = names[root]
-        
-        result["pitch_confidence"] = round(float(max(profile) / (sum(profile) + 1e-9)), 3)
-        
-        result["engine"] = "librosa-full-song-chroma"
+        if profiles:
+            
+            profile = np.mean(np.stack(profiles), axis=0)
+            
+            names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+            
+            major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
+            
+            scores = [sum(profile[p] * major[(p-r) % 12] for p in range(12)) for r in range(12)]
+            
+            root = max(range(12), key=lambda i: scores[i])
+            
+            result["key"] = names[root]
+            
+            result["pitch_confidence"] = round(float(max(profile) / (sum(profile) + 1e-9)), 3)
+            
+        if bpm_values:
+            
+            result["bpm"] = round(float(np.median(bpm_values)), 1)
+            
+        result["engine"] = "librosa-full-song-windowed-chroma"
         
     except Exception as exc:
         
@@ -104,6 +130,21 @@ def analyze_audio(path: Path, lyrics: str = "") -> dict:
         
     return result
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
