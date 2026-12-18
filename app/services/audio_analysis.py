@@ -56,23 +56,29 @@ def analyze_audio(path: Path, lyrics: str = "") -> dict:
         
 
 
-        # Support full songs up to 10 minutes, including 7-minute recordings.
+        # Analyse the complete song up to the API's 7-minute upload limit.
 
-        # The faster STFT path keeps this practical on the Render Free CPU.
+        # 11.025 kHz is enough for vocal key/BPM estimation and keeps Render
 
-        y, sr = librosa.load(path, sr=22050, mono=True, duration=600.0)
+        # Free memory/CPU usage manageable.
+
+        y, sr = librosa.load(path, sr=11025, mono=True, duration=420.0)
         
         result["duration_seconds"] = round(float(librosa.get_duration(y=y, sr=sr)), 3)
         
         result["sample_rate"] = int(sr)
         
-        tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
+        # Beat tracking on the first minute is a stable, fast BPM estimate;
+
+        # chroma below still uses the complete uploaded song for global key.
+
+        tempo_y = y[: min(len(y), sr * 60)]
+        
+        tempo, _ = librosa.beat.beat_track(y=tempo_y, sr=sr)
         
         result["bpm"] = round(float(tempo[0] if hasattr(tempo, "__len__") else tempo), 1)
         
-        # STFT chroma is much faster than chroma_cqt and is sufficient for the
-
-        # MVP key estimate. A stronger model can replace this later.
+        # STFT chroma is much faster than chroma_cqt and uses the complete song.
 
         chroma = librosa.feature.chroma_stft(y=y, sr=sr, n_fft=2048, hop_length=512)
         
@@ -90,7 +96,7 @@ def analyze_audio(path: Path, lyrics: str = "") -> dict:
         
         result["pitch_confidence"] = round(float(max(profile) / (sum(profile) + 1e-9)), 3)
         
-        result["engine"] = "librosa-chroma-stft"
+        result["engine"] = "librosa-full-song-chroma"
         
     except Exception as exc:
         
@@ -98,6 +104,7 @@ def analyze_audio(path: Path, lyrics: str = "") -> dict:
         
     return result
     
+
 
 
 
