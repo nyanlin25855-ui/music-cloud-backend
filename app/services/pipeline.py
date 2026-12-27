@@ -11,7 +11,14 @@ from .mix import mix_vocal_and_instrument
 def run_job(job_id: str, vocal_path: Path, lyrics: str, instrument: str, requested_key: str | None, style: str) -> None:
     try:
         update_job(job_id, state="analyzing", progress=15, message="Analyzing vocal audio")
-        analysis = analyze_audio(vocal_path, lyrics)
+        analysis = analyze_audio(
+            vocal_path,
+            lyrics,
+            progress_callback=lambda value: update_job(
+                job_id, state="analyzing", progress=value,
+                message="Reading and analyzing vocal audio"
+            ),
+        )
         update_job(job_id, analysis=analysis, state="arranging", progress=40, message="Building chord arrangement")
         arrangement = build_arrangement(analysis, instrument, requested_key, style)
         result_dir = settings.storage_dir / "results" / job_id
