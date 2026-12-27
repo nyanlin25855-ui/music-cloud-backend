@@ -62,6 +62,14 @@ def audio_duration_seconds(path: Path) -> float | None:
 
 
 
+@app.get("/")
+
+def root():
+    return {"ok": True, "service": settings.app_name, "version": "0.1.0"}
+
+
+
+
 @app.get("/health")
 
 def health():
