@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -17,6 +16,21 @@ def chords_from_lyrics(lyrics: str) -> list[str]:
     return found
 
 
+def _estimate_key(chroma):
+    import numpy as np
+
+    names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    major = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+    minor = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+    scores = []
+    for root in range(12):
+        rotated = np.roll(chroma, -root)
+        scores.append((float(np.corrcoef(rotated, major)[0, 1]), names[root]))
+        scores.append((float(np.corrcoef(rotated, minor)[0, 1]), names[root] + "m"))
+    best = max(scores, key=lambda item: item[0])
+    return best[1], round(max(0.0, best[0]), 3)
+
+
 def analyze_audio(
     path: Path,
     lyrics: str = "",
@@ -24,92 +38,94 @@ def analyze_audio(
 ) -> dict:
     result = {
         "duration_seconds": 0.0,
-        "sample_rate": None,
+        "sample_rate": 11025,
         "bpm": None,
         "key": None,
         "pitch_confidence": None,
         "chords_from_lyrics": chords_from_lyrics(lyrics),
-        "engine": "metadata-only",
+        "engine": "ffmpeg-numpy-lightweight",
     }
+
+    def report(value: int) -> None:
+        if progress_callback:
+            progress_callback(value)
+
     try:
-        import librosa
         import numpy as np
 
         sr = 11025
-        if progress_callback:
-            progress_callback(16)
+        report(16)
+        # Decode once to compact mono PCM. Avoid librosa's heavy import and
+        # repeated decoder calls on small Render instances.
+        decoded = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-threads", "1", "-i", str(path), "-t", "420", "-vn",
+                "-ac", "1", "-ar", str(sr), "-f", "s16le", "pipe:1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            check=True,
+        )
+        report(20)
+        y = np.frombuffer(decoded.stdout, dtype="<i2").astype(np.float32) / 32768.0
+        if y.size < sr:
+            raise ValueError("Audio is empty or shorter than one second.")
 
-        # Decode the source file only once. Reopening an MP3/M4A for every
-        # analysis window caused long stalls on small cloud instances.
-        with tempfile.TemporaryDirectory(prefix="melodymate-") as temp_dir:
-            decoded = Path(temp_dir) / "decoded.wav"
-            subprocess.run(
-                [
-                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-y", "-i", str(path), "-vn", "-ac", "1", "-ar", str(sr),
-                    "-c:a", "pcm_s16le", str(decoded),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=180,
-                check=True,
-            )
-            y, _ = librosa.load(decoded, sr=sr, mono=True)
-        
-        if len(y) == 0:
-            raise ValueError("The uploaded audio contains no readable sound.")
+        duration = y.size / sr
+        result["duration_seconds"] = round(duration, 2)
+        window_size = 20 * sr
+        hop_size = 2048
+        n_fft = 4096
+        chroma_total = np.zeros(12, dtype=np.float64)
+        windows = max(1, int(np.ceil(y.size / window_size)))
+        hann = np.hanning(n_fft).astype(np.float32)
+        freqs = np.fft.rfftfreq(n_fft, d=1.0 / sr)
+        valid = (freqs >= 55.0) & (freqs <= 2000.0)
+        midi = np.rint(69.0 + 12.0 * np.log2(np.maximum(freqs[valid], 1e-6) / 440.0)).astype(int)
+        pitch_classes = midi % 12
 
-        duration = len(y) / sr
-        total = min(duration, 420.0)
-        y = y[: int(total * sr)]
-        result["duration_seconds"] = round(total, 3)
-        result["sample_rate"] = sr
+        for index in range(windows):
+            segment = y[index * window_size:(index + 1) * window_size]
+            if segment.size < n_fft:
+                report(20 + int(14 * (index + 1) / windows))
+                continue
+            frames = np.lib.stride_tricks.sliding_window_view(segment, n_fft)[::hop_size]
+            if frames.shape[0] > 600:
+                frames = frames[::int(np.ceil(frames.shape[0] / 600))]
+            spectra = np.abs(np.fft.rfft(frames * hann, axis=1))[:, valid]
+            energy = np.mean(spectra, axis=0)
+            for pitch in range(12):
+                chroma_total[pitch] += float(energy[pitch_classes == pitch].sum())
+            report(20 + int(14 * (index + 1) / windows))
 
-        window_seconds = 20
-        starts = list(range(0, max(int(total) - window_seconds + 1, 1), window_seconds))
-        if not starts:
-            starts = [0]
+        if chroma_total.sum() > 0:
+            key, confidence = _estimate_key(chroma_total / (chroma_total.sum() + 1e-9))
+            result["key"] = key
+            result["pitch_confidence"] = confidence
 
-        profiles = []
-        bpm_values = []
-        for index, start in enumerate(starts):
-            segment = y[int(start * sr):int(min(start + window_seconds, total) * sr)]
-            if len(segment) >= sr * 2:
-                chroma = librosa.feature.chroma_stft(
-                    y=segment, sr=sr, n_fft=2048, hop_length=1024
-                )
-                profiles.append(chroma.mean(axis=1))
+        # Lightweight beat estimate from quarter-second RMS changes.
+        frame = int(sr * 0.25)
+        usable = y[: (y.size // frame) * frame].reshape(-1, frame)
+        if usable.shape[0] >= 12:
+            rms = np.sqrt(np.mean(usable * usable, axis=1))
+            onset = np.maximum(0.0, np.diff(rms, prepend=rms[0]))
+            onset = onset - onset.mean()
+            corr = np.correlate(onset, onset, mode="full")[len(onset) - 1:]
+            min_lag = max(1, int(60.0 / (180.0 * 0.25)))
+            max_lag = min(len(corr) - 1, int(60.0 / (60.0 * 0.25)))
+            if max_lag > min_lag:
+                lag = min_lag + int(np.argmax(corr[min_lag:max_lag + 1]))
+                result["bpm"] = round(60.0 / (lag * 0.25), 1)
 
-                if len(bpm_values) < 3 and (
-                    index == 0 or start >= total * 0.45
-                ):
-                    tempo, _ = librosa.beat.beat_track(y=segment, sr=sr)
-                    bpm_values.append(
-                        float(tempo[0] if hasattr(tempo, "__len__") else tempo)
-                    )
-
-            if progress_callback:
-                progress_callback(16 + int(19 * (index + 1) / len(starts)))
-
-        if profiles:
-            profile = np.mean(np.stack(profiles), axis=0)
-            names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-            major = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]
-            scores = [
-                sum(profile[p] * major[(p - root) % 12] for p in range(12))
-                for root in range(12)
-            ]
-            root = max(range(12), key=lambda i: scores[i])
-            result["key"] = names[root]
-            result["pitch_confidence"] = round(
-                float(max(profile) / (sum(profile) + 1e-9)), 3
-            )
-
-        if bpm_values:
-            result["bpm"] = round(float(np.median(bpm_values)), 1)
-
-        result["engine"] = "ffmpeg-single-decode-librosa-windowed-chroma"
+        report(35)
+    except subprocess.TimeoutExpired:
+        result["warning"] = "Audio decoding took too long (120 seconds). Try a shorter MP3 or WAV file."
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode("utf-8", errors="replace")[-500:] if exc.stderr else "Unknown FFmpeg error"
+        result["warning"] = f"Audio decoding failed: {detail}"
     except Exception as exc:
-        result["warning"] = f"Audio analysis unavailable: {exc}"
+        result["warning"] = f"Audio analysis unavailable: {type(exc).__name__}: {exc}"
 
     return result
