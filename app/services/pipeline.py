@@ -26,14 +26,24 @@ def run_job(job_id: str, vocal_path: Path, lyrics: str, instrument: str, request
         midi_path = result_dir / "accompaniment.mid"
         update_job(job_id, state="rendering", progress=55, message="Rendering instrument arrangement")
         render_midi(arrangement, midi_path)
-        wav_path = result_dir / "accompaniment.wav"
+
+        backing_wav = result_dir / "backing-only.wav"
+        mixed_wav = result_dir / "vocal-plus-accompaniment.wav"
         mp3_path = result_dir / "vocal-plus-accompaniment.mp3"
-        update_job(job_id, state="mixing", progress=78, message="Mixing vocal and accompaniment")
-        rendered_wav = render_wav(midi_path, wav_path)
-        results = {"midi": str(midi_path), "wav": str(rendered_wav) if rendered_wav else None, "mp3": None, "arrangement": arrangement}
+        rendered_wav = render_wav(midi_path, backing_wav)
+
+        results = {
+            "midi": str(midi_path),
+            "backing_wav": str(rendered_wav) if rendered_wav else None,
+            "wav": None,
+            "mp3": None,
+            "arrangement": arrangement,
+        }
         if rendered_wav:
-            mix_vocal_and_instrument(vocal_path, wav_path, mp3_path)
-            results.update({"wav": str(wav_path), "mp3": str(mp3_path)})
+            update_job(job_id, state="mixing", progress=78, message="Mixing original vocal with backing music")
+            mix_vocal_and_instrument(vocal_path, backing_wav, mixed_wav)
+            mix_vocal_and_instrument(vocal_path, backing_wav, mp3_path)
+            results.update({"wav": str(mixed_wav), "mp3": str(mp3_path)})
         else:
             results["message"] = "MIDI created. Install FluidSynth and configure SOUNDFONT_PATH for WAV/MP3 rendering."
         update_job(job_id, state="completed", progress=100, message="Completed", results=results)
