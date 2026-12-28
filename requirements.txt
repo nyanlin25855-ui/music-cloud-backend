@@ -7,3 +7,4 @@ soundfile==0.12.1
 numpy==2.2.1
 pretty-midi==0.2.10
 celery[redis]==5.4.0
+gradio_client>=1.5,<2
