@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi.responses import FileResponse
 
@@ -29,6 +30,13 @@ from .services.pipeline import run_job
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 MAX_AUDIO_SECONDS = 7 * 60
 
