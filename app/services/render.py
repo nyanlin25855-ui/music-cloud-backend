@@ -34,7 +34,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
     pm = pretty_midi.PrettyMIDI(initial_tempo=bpm)
     instrument = str(arrangement.get("instrument") or "piano").lower()
     guitar_mode = "guitar" in instrument
-    band_mode = "band" in instrument
+    band_mode = "band" in instrument or "demo" in instrument
     program_name = "Acoustic Guitar (steel)" if guitar_mode else "Acoustic Grand Piano"
     main = pretty_midi.Instrument(
         program=pretty_midi.instrument_name_to_program(program_name),
@@ -49,25 +49,35 @@ def render_midi(arrangement: dict, output: Path) -> Path:
     for chord in chords:
         notes = chord_to_midi(chord)
         if guitar_mode:
-            # Gentle down/up strums rather than one silent-sounding sustained block.
-            pattern = [(0.0, 0.42, 88), (0.75, 0.22, 66), (1.0, 0.38, 78),
-                       (2.0, 0.38, 82), (2.75, 0.22, 64), (3.0, 0.38, 76)]
-            for beat_pos, length, velocity in pattern:
-                for index, pitch in enumerate(notes):
-                    start = t + beat_pos * beat + index * 0.012
+            # Regular eighth-note strumming keeps the accompaniment moving.
+            for step in range(8):
+                beat_pos = step * 0.5
+                velocity = (86 if step in (0, 4) else 67 if step % 2 else 76)
+                direction = notes if step % 2 == 0 else list(reversed(notes))
+                for index, pitch in enumerate(direction):
+                    start = t + beat_pos * beat + index * 0.009
                     main.notes.append(pretty_midi.Note(
                         velocity=velocity, pitch=pitch,
-                        start=start, end=start + beat * length
+                        start=start, end=start + beat * 0.38
                     ))
         else:
-            # Piano chord stabs with a soft repeat on beats 3 and 4.
-            for beat_pos, length, velocity in [(0.0, 1.65, 86), (2.0, 1.55, 72)]:
-                for pitch in notes:
-                    main.notes.append(pretty_midi.Note(
-                        velocity=velocity, pitch=pitch,
-                        start=t + beat_pos * beat,
-                        end=t + beat_pos * beat + beat * length
-                    ))
+            # Low chord roots plus a repeating eighth-note broken-chord pattern.
+            root = notes[0] - 12
+            for beat_pos in (0.0, 2.0):
+                start = t + beat_pos * beat
+                main.notes.append(pretty_midi.Note(
+                    velocity=78, pitch=max(36, root),
+                    start=start, end=start + beat * 0.9
+                ))
+            for step in range(8):
+                beat_pos = step * 0.5
+                pitch = notes[(step + (step // 2)) % len(notes)]
+                velocity = 78 if step in (0, 4) else 61
+                start = t + beat_pos * beat
+                main.notes.append(pretty_midi.Note(
+                    velocity=velocity, pitch=pitch,
+                    start=start, end=start + beat * 0.42
+                ))
         t += bar
     pm.instruments.append(main)
 
@@ -79,11 +89,11 @@ def render_midi(arrangement: dict, output: Path) -> Path:
         t = 0.0
         for chord in chords:
             root = chord_to_midi(chord)[0] - 24
-            for beat_pos in (0.0, 2.0):
+            for beat_pos in (0.0, 1.0, 2.0, 3.0):
                 start = t + beat_pos * beat
                 bass.notes.append(pretty_midi.Note(
-                    velocity=82, pitch=max(28, root),
-                    start=start, end=start + beat * 1.7
+                    velocity=76, pitch=max(28, root),
+                    start=start, end=start + beat * 0.82
                 ))
             t += bar
         pm.instruments.append(bass)
@@ -100,6 +110,11 @@ def render_midi(arrangement: dict, output: Path) -> Path:
                 start = t + beat_pos * beat
                 drums.notes.append(pretty_midi.Note(
                     velocity=72, pitch=38, start=start, end=start + 0.12
+                ))
+            for beat_pos in (0.5, 1.5, 2.5, 3.5):
+                start = t + beat_pos * beat
+                drums.notes.append(pretty_midi.Note(
+                    velocity=48, pitch=42, start=start, end=start + 0.08
                 ))
             t += bar
         pm.instruments.append(drums)
