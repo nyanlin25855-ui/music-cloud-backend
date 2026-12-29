@@ -17,6 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi.responses import FileResponse
 
+import tempfile
+from .services.arrangement import build_arrangement
+from .services.render import render_midi, render_wav, _find_soundfont
+from .services.mix import inspect_audio, mix_vocal_and_instrument
+
+
 
 
 from .config import settings
@@ -229,3 +235,41 @@ def download_result(job_id: str, kind: str):
 
 
 
+
+
+@app.get("/health/audio-test")
+def audio_test():
+    """Generate a short synthetic vocal and verify backing + mixed audio end-to-end."""
+    with tempfile.TemporaryDirectory(prefix="melodymate-audio-test-") as temp:
+        folder = Path(temp)
+        vocal = folder / "test-vocal.wav"
+        midi = folder / "test-backing.mid"
+        backing = folder / "test-backing.wav"
+        mixed = folder / "test-mixed.wav"
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i",
+             "sine=frequency=220:duration=8", "-ac", "1", "-ar", "44100", str(vocal)],
+            check=True, capture_output=True, timeout=30,
+        )
+        arrangement = build_arrangement(
+            {"key": "C", "bpm": 80, "duration_seconds": 8}, "piano"
+        )
+        render_midi(arrangement, midi)
+        rendered = render_wav(midi, backing)
+        if rendered is None:
+            raise HTTPException(503, "FluidSynth or a General MIDI SoundFont is unavailable")
+        backing_check = inspect_audio(backing)
+        mix_vocal_and_instrument(vocal, backing, mixed)
+        mixed_check = inspect_audio(mixed)
+        if backing_check["rms_dbfs"] < -65:
+            raise HTTPException(500, "Backing render is silent")
+        if mixed_check["rms_dbfs"] < -55:
+            raise HTTPException(500, "Vocal + backing mix is too quiet")
+        return {
+            "ok": True,
+            "test": "synthetic-vocal-plus-piano-backing",
+            "soundfont_found": _find_soundfont() is not None,
+            "backing": backing_check,
+            "mixed": mixed_check,
+            "arrangement_bars": len(arrangement["chords"]),
+        }
