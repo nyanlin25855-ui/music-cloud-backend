@@ -5,7 +5,7 @@ from ..config import settings
 from .audio_analysis import analyze_audio
 from .arrangement import build_arrangement
 from .render import render_midi, render_wav
-from .mix import mix_vocal_and_instrument
+from .mix import inspect_audio, mix_vocal_and_instrument
 
 
 def run_job(job_id: str, vocal_path: Path, lyrics: str, instrument: str, requested_key: str | None, style: str) -> None:
@@ -38,11 +38,27 @@ def run_job(job_id: str, vocal_path: Path, lyrics: str, instrument: str, request
             "wav": None,
             "mp3": None,
             "arrangement": arrangement,
+            "audio_checks": {},
         }
         if rendered_wav:
+            backing_check = inspect_audio(backing_wav)
+            results["audio_checks"]["backing"] = backing_check
+            if backing_check["rms_dbfs"] < -65.0:
+                raise RuntimeError(
+                    "Rendered backing track is effectively silent "
+                    f"(RMS {backing_check['rms_dbfs']} dBFS); refusing to export a vocal-only mix."
+                )
+
             update_job(job_id, state="mixing", progress=78, message="Mixing original vocal with backing music")
             mix_vocal_and_instrument(vocal_path, backing_wav, mixed_wav)
             mix_vocal_and_instrument(vocal_path, backing_wav, mp3_path)
+            mixed_check = inspect_audio(mixed_wav)
+            results["audio_checks"]["mixed"] = mixed_check
+            if mixed_check["rms_dbfs"] < -55.0:
+                raise RuntimeError(
+                    "Mixed audio level is unexpectedly low "
+                    f"(RMS {mixed_check['rms_dbfs']} dBFS)."
+                )
             results.update({"wav": str(mixed_wav), "mp3": str(mp3_path)})
         else:
             results["message"] = "MIDI created. Install FluidSynth and configure SOUNDFONT_PATH for WAV/MP3 rendering."
