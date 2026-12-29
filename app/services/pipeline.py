@@ -1,5 +1,7 @@
 from __future__ import annotations
+
 from pathlib import Path
+
 from ..store import update_job
 from ..config import settings
 from .audio_analysis import analyze_audio
@@ -8,60 +10,132 @@ from .render import render_midi, render_wav
 from .mix import inspect_audio, mix_vocal_and_instrument
 
 
-def run_job(job_id: str, vocal_path: Path, lyrics: str, instrument: str, requested_key: str | None, style: str) -> None:
+def _require_file(path: Path, label: str) -> None:
+    if not path.is_file() or path.stat().st_size <= 44:
+        raise RuntimeError(f"{label} was not created or is empty: {path.name}")
+
+
+def run_job(
+    job_id: str,
+    vocal_path: Path,
+    lyrics: str,
+    instrument: str,
+    requested_key: str | None,
+    style: str,
+) -> None:
     try:
-        update_job(job_id, state="analyzing", progress=15, message="Analyzing vocal audio")
+        _require_file(vocal_path, "Uploaded vocal")
+        update_job(
+            job_id,
+            state="analyzing",
+            progress=15,
+            message="Analyzing vocal audio",
+        )
         analysis = analyze_audio(
             vocal_path,
             lyrics,
             progress_callback=lambda value: update_job(
-                job_id, state="analyzing", progress=value,
-                message="Reading and analyzing vocal audio"
+                job_id,
+                state="analyzing",
+                progress=value,
+                message=(
+                    "Decoding vocal audio" if value <= 20
+                    else "Analyzing pitch, key and tempo"
+                ),
             ),
         )
-        update_job(job_id, analysis=analysis, state="arranging", progress=40, message="Building chord arrangement")
-        arrangement = build_arrangement(analysis, instrument, requested_key, style)
+        update_job(
+            job_id,
+            analysis=analysis,
+            state="arranging",
+            progress=40,
+            message="Building chord arrangement",
+        )
+
         result_dir = settings.storage_dir / "results" / job_id
         result_dir.mkdir(parents=True, exist_ok=True)
         midi_path = result_dir / "accompaniment.mid"
-        update_job(job_id, state="rendering", progress=55, message="Rendering instrument arrangement")
-        render_midi(arrangement, midi_path)
-
         backing_wav = result_dir / "backing-only.wav"
         mixed_wav = result_dir / "vocal-plus-accompaniment.wav"
         mp3_path = result_dir / "vocal-plus-accompaniment.mp3"
+
+        arrangement = build_arrangement(analysis, instrument, requested_key, style)
+        update_job(
+            job_id,
+            state="rendering",
+            progress=55,
+            message=f"Rendering {instrument} accompaniment",
+        )
+        render_midi(arrangement, midi_path)
+        _require_file(midi_path, "MIDI arrangement")
+
         rendered_wav = render_wav(midi_path, backing_wav)
+        if rendered_wav is None:
+            raise RuntimeError(
+                "Piano/Guitar audio rendering is unavailable: FluidSynth or "
+                "the General MIDI SoundFont was not found. No vocal-only MP3 "
+                "will be marked as completed."
+            )
+        _require_file(backing_wav, "Instrument backing track")
+
+        backing_check = inspect_audio(backing_wav)
+        if backing_check["rms_dbfs"] < -65.0:
+            raise RuntimeError(
+                "Rendered backing track is silent "
+                f"(RMS {backing_check['rms_dbfs']} dBFS)."
+            )
+
+        update_job(
+            job_id,
+            state="mixing",
+            progress=78,
+            message="Mixing original vocal with instrument backing",
+        )
+        mix_vocal_and_instrument(vocal_path, backing_wav, mixed_wav)
+        mix_vocal_and_instrument(vocal_path, backing_wav, mp3_path)
+        _require_file(mixed_wav, "Mixed WAV")
+        _require_file(mp3_path, "Mixed MP3")
+
+        mixed_check = inspect_audio(mixed_wav)
+        mp3_check = inspect_audio(mp3_path)
+        if mixed_check["rms_dbfs"] < -55.0 or mp3_check["rms_dbfs"] < -55.0:
+            raise RuntimeError(
+                "The vocal + backing mix is unexpectedly quiet "
+                f"(WAV RMS {mixed_check['rms_dbfs']} dBFS; "
+                f"MP3 RMS {mp3_check['rms_dbfs']} dBFS)."
+            )
+        if abs(mp3_check["duration_seconds"] - analysis["duration_seconds"]) > 2.0:
+            raise RuntimeError(
+                "The exported MP3 duration does not match the uploaded vocal."
+            )
 
         results = {
             "midi": str(midi_path),
-            "backing_wav": str(rendered_wav) if rendered_wav else None,
-            "wav": None,
-            "mp3": None,
+            "backing_wav": str(backing_wav),
+            "wav": str(mixed_wav),
+            "mp3": str(mp3_path),
             "arrangement": arrangement,
-            "audio_checks": {},
+            "audio_checks": {
+                "backing": backing_check,
+                "mixed_wav": mixed_check,
+                "mixed_mp3": mp3_check,
+            },
         }
-        if rendered_wav:
-            backing_check = inspect_audio(backing_wav)
-            results["audio_checks"]["backing"] = backing_check
-            if backing_check["rms_dbfs"] < -65.0:
-                raise RuntimeError(
-                    "Rendered backing track is effectively silent "
-                    f"(RMS {backing_check['rms_dbfs']} dBFS); refusing to export a vocal-only mix."
-                )
+        if analysis.get("warning"):
+            results["analysis_warning"] = analysis["warning"]
 
-            update_job(job_id, state="mixing", progress=78, message="Mixing original vocal with backing music")
-            mix_vocal_and_instrument(vocal_path, backing_wav, mixed_wav)
-            mix_vocal_and_instrument(vocal_path, backing_wav, mp3_path)
-            mixed_check = inspect_audio(mixed_wav)
-            results["audio_checks"]["mixed"] = mixed_check
-            if mixed_check["rms_dbfs"] < -55.0:
-                raise RuntimeError(
-                    "Mixed audio level is unexpectedly low "
-                    f"(RMS {mixed_check['rms_dbfs']} dBFS)."
-                )
-            results.update({"wav": str(mixed_wav), "mp3": str(mp3_path)})
-        else:
-            results["message"] = "MIDI created. Install FluidSynth and configure SOUNDFONT_PATH for WAV/MP3 rendering."
-        update_job(job_id, state="completed", progress=100, message="Completed", results=results)
+        update_job(
+            job_id,
+            state="completed",
+            progress=100,
+            message="Vocal + backing MP3 is ready",
+            results=results,
+        )
     except Exception as exc:
-        update_job(job_id, state="failed", progress=100, message="Failed", error=str(exc))
+        update_job(
+            job_id,
+            state="failed",
+            progress=100,
+            message="Audio generation failed",
+            error=f"{type(exc).__name__}: {exc}",
+        )
