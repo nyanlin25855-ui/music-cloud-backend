@@ -140,12 +140,32 @@ def render_wav(midi_path: Path, output: Path) -> Path | None:
 
 
 def chord_to_midi(chord: str) -> list[int]:
+    """Convert common pop chord symbols into correctly spelled MIDI chord tones."""
     names = {
         "C": 60, "C#": 61, "Db": 61, "D": 62, "D#": 63, "Eb": 63,
         "E": 64, "F": 65, "F#": 66, "Gb": 66, "G": 67, "G#": 68,
         "Ab": 68, "A": 69, "A#": 70, "Bb": 70, "B": 71,
     }
-    root = chord[:2] if len(chord) > 1 and chord[1] in "#b" else chord[:1]
-    minor = "m" in chord[len(root):]
+    symbol = str(chord or "C").strip()
+    root = symbol[:2] if len(symbol) > 1 and symbol[1] in "#b" else symbol[:1]
+    suffix = symbol[len(root):].lower()
     base = names.get(root, 60)
-    return [base, base + (3 if minor else 4), base + 7, base + 12]
+
+    # Test maj7 before minor: the letter "m" in "maj7" does not mean minor.
+    if suffix.startswith("maj7"):
+        intervals = (0, 4, 7, 11)
+    elif suffix.startswith(("m7", "min7")):
+        intervals = (0, 3, 7, 10)
+    elif suffix.startswith(("m", "min")):
+        intervals = (0, 3, 7, 12)
+    elif suffix.startswith("7"):
+        intervals = (0, 4, 7, 10)
+    elif suffix.startswith("sus2"):
+        intervals = (0, 2, 7, 12)
+    elif suffix.startswith("sus4"):
+        intervals = (0, 5, 7, 12)
+    elif suffix.startswith("add9"):
+        intervals = (0, 4, 7, 14)
+    else:
+        intervals = (0, 4, 7, 12)
+    return [base + interval for interval in intervals]
