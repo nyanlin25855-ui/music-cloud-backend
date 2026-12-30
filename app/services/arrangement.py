@@ -3,11 +3,20 @@ from __future__ import annotations
 import math
 
 PROGRESSIONS = {
-    "C": ["C", "G", "Am", "F"], "D": ["D", "A", "Bm", "G"],
+    # Major-key pop ballad: I - V - vi - IV
+    "C": ["C", "G", "Am", "F"], "C#": ["C#", "G#", "A#m", "F#"],
+    "D": ["D", "A", "Bm", "G"], "D#": ["D#", "A#", "Cm", "G#"],
     "E": ["E", "B", "C#m", "A"], "F": ["F", "C", "Dm", "Bb"],
-    "G": ["G", "D", "Em", "C"], "A": ["A", "E", "F#m", "D"],
-    "B": ["B", "F#", "G#m", "E"], "Am": ["Am", "F", "C", "G"],
-    "Em": ["Em", "C", "G", "D"],
+    "F#": ["F#", "C#", "D#m", "B"], "G": ["G", "D", "Em", "C"],
+    "G#": ["G#", "D#", "Fm", "C#"], "A": ["A", "E", "F#m", "D"],
+    "A#": ["A#", "F", "Gm", "D#"], "B": ["B", "F#", "G#m", "E"],
+    # Minor-key pop ballad: i - VI - III - VII
+    "Cm": ["Cm", "Ab", "Eb", "Bb"], "C#m": ["C#m", "A", "E", "B"],
+    "Dm": ["Dm", "Bb", "F", "C"], "D#m": ["D#m", "B", "F#", "C#"],
+    "Em": ["Em", "C", "G", "D"], "Fm": ["Fm", "Db", "Ab", "Eb"],
+    "F#m": ["F#m", "D", "A", "E"], "Gm": ["Gm", "Eb", "Bb", "F"],
+    "G#m": ["G#m", "E", "B", "F#"], "Am": ["Am", "F", "C", "G"],
+    "A#m": ["A#m", "F#", "C#", "G#"], "Bm": ["Bm", "G", "D", "A"],
 }
 
 def choose_chords(analysis: dict, requested_key: str | None = None) -> list[str]:
