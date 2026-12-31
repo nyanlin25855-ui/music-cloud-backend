@@ -34,7 +34,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
     pm = pretty_midi.PrettyMIDI(initial_tempo=bpm)
     instrument = str(arrangement.get("instrument") or "piano").lower()
     guitar_mode = "guitar" in instrument
-    band_mode = "band" in instrument or "demo" in instrument
+    band_mode = True  # Always render a complete backing band, not piano/guitar alone
     program_name = "Acoustic Guitar (steel)" if guitar_mode else "Acoustic Grand Piano"
     main = pretty_midi.Instrument(
         program=pretty_midi.instrument_name_to_program(program_name),
@@ -115,7 +115,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
             t += bar
         pm.instruments.append(bass)
 
-        drums = pretty_midi.Instrument(program=0, is_drum=True, name="Drum Demo")
+        drums = pretty_midi.Instrument(program=0, is_drum=True, name="Drums")
         t = 0.0
         for bar_index, _ in enumerate(chords):
             for beat_pos in (0.0, 2.0):
