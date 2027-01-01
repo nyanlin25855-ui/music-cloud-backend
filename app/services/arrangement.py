@@ -121,6 +121,58 @@ def choose_chords(analysis: dict, requested_key: str | None = None) -> list[str]
     return chords or list(fallback)
 
 
+def _section_labels(analysis: dict, bars_needed: int) -> list[str]:
+    """Infer coarse musical sections from per-bar vocal dynamics."""
+    energy = [float(value) for value in (analysis.get("bar_rms") or [])[:bars_needed]]
+    if len(energy) < bars_needed:
+        energy.extend([0.0] * (bars_needed - len(energy)))
+    nonzero = [value for value in energy if value > 1e-5]
+    if not nonzero:
+        labels = []
+        for index in range(bars_needed):
+            position = index / max(1, bars_needed)
+            if index == 0:
+                labels.append("intro")
+            elif position < 0.42:
+                labels.append("verse")
+            elif position < 0.53:
+                labels.append("pre_chorus")
+            elif position < 0.82:
+                labels.append("chorus")
+            elif position < 0.92:
+                labels.append("bridge")
+            else:
+                labels.append("outro")
+        return labels
+
+    ordered = sorted(nonzero)
+    median = ordered[len(ordered) // 2]
+    upper = ordered[min(len(ordered) - 1, int(0.72 * (len(ordered) - 1)))]
+    lower = ordered[min(len(ordered) - 1, int(0.28 * (len(ordered) - 1)))]
+    labels: list[str] = []
+    for index, value in enumerate(energy):
+        if index == 0 and value <= upper:
+            label = "intro"
+        elif index >= max(1, bars_needed - 1) and value <= upper:
+            label = "outro"
+        elif value >= upper and value > 1e-5:
+            label = "chorus"
+        elif value >= median:
+            label = "pre_chorus"
+        elif value <= lower and bars_needed >= 12 and bars_needed * 0.55 <= index < bars_needed * 0.85:
+            label = "bridge"
+        else:
+            label = "verse"
+        labels.append(label)
+
+    # Avoid isolated one-bar section changes caused by a single loud syllable.
+    for index in range(1, len(labels) - 1):
+        if labels[index - 1] == labels[index + 1] and labels[index] != labels[index - 1]:
+            if energy[index] < upper:
+                labels[index] = labels[index - 1]
+    return labels
+
+
 def build_arrangement(
     analysis: dict,
     instrument: str,
@@ -137,6 +189,7 @@ def build_arrangement(
     else:
         chords = [progression[i % len(progression)] for i in range(bars_needed)]
 
+    section_by_bar = _section_labels(analysis, bars_needed)
     detected_bars = int(analysis.get("chord_detected_bars") or 0)
     if analysis.get("chords_from_lyrics"):
         chord_source = "lyrics_explicit"
@@ -153,6 +206,11 @@ def build_arrangement(
         "duration_seconds": duration,
         "bar_seconds": bar_seconds,
         "chords": chords,
+        "section_by_bar": section_by_bar,
+        "sections": [
+            {"bar": index + 1, "name": section}
+            for index, section in enumerate(section_by_bar)
+        ],
         "chord_source": chord_source,
         "chord_detected_bars": detected_bars,
         "humanize_ms": 18,
