@@ -34,7 +34,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
     pm = pretty_midi.PrettyMIDI(initial_tempo=bpm)
     instrument = str(arrangement.get("instrument") or "piano").lower()
     guitar_mode = "guitar" in instrument
-    band_mode = True  # Always render a complete backing band, not piano/guitar alone
+    band_mode = False  # User requested a single guitar accompaniment only
     program_name = "Acoustic Guitar (steel)" if guitar_mode else "Acoustic Grand Piano"
     main = pretty_midi.Instrument(
         program=pretty_midi.instrument_name_to_program(program_name),
@@ -57,21 +57,37 @@ def render_midi(arrangement: dict, output: Path) -> Path:
         rotation = (bar_index // 2) % min(3, len(notes))
         voicing = notes[rotation:] + [n + 12 for n in notes[:rotation]]
         if guitar_mode:
-            for step in range(8):
-                beat_pos = step * 0.5
-                downstroke = step % 2 == 0
-                velocity = int((88 if step in (0, 4) else 72 if downstroke else 59) * velocity_scale)
-                direction = voicing if downstroke else list(reversed(voicing))
-                for index, pitch in enumerate(direction):
-                    start = t + beat_pos * beat + index * 0.012
-                    main.notes.append(pretty_midi.Note(
-                        velocity=velocity, pitch=pitch,
-                        start=start, end=start + beat * (0.34 if downstroke else 0.27)
-                    ))
-            main.notes.append(pretty_midi.Note(
-                velocity=int(74 * velocity_scale), pitch=max(40, notes[0] - 12),
-                start=t, end=t + beat * 1.5
-            ))
+            # Adapt the one-guitar accompaniment to each inferred song section.
+            if section in ("intro", "outro"):
+                pattern, step_beats, base_velocity = [0, 1, 2, 1], 1.0, 48
+            elif section == "bridge":
+                pattern, step_beats, base_velocity = [0, 2, 1, 2, 0, 1, 2, 1], 0.5, 57
+            elif section == "verse":
+                pattern, step_beats, base_velocity = [0, 1, 2, 1, 0, 1, 2, 1], 0.5, 55
+            elif section == "pre_chorus":
+                pattern, step_beats, base_velocity = [0, 1, 2, 1, 0, 1, 2, 1], 0.5, 65
+            else:
+                pattern, step_beats, base_velocity = [0, 1, 2, 1, 0, 1, 2, 1], 0.5, 76
+
+            for step, tone_index in enumerate(pattern):
+                beat_pos = step * step_beats
+                pitch = voicing[tone_index % len(voicing)]
+                velocity = int((base_velocity + (9 if step % 4 == 0 else 0)) * velocity_scale)
+                start = t + beat_pos * beat
+                main.notes.append(pretty_midi.Note(
+                    velocity=max(1, min(120, velocity)), pitch=pitch,
+                    start=start, end=start + beat * (0.72 if step_beats >= 1 else 0.38)
+                ))
+
+            if section in ("pre_chorus", "chorus"):
+                for beat_pos in (0.0, 2.0):
+                    start = t + beat_pos * beat
+                    for index, pitch in enumerate(voicing):
+                        main.notes.append(pretty_midi.Note(
+                            velocity=int((48 if section == "pre_chorus" else 58) * velocity_scale),
+                            pitch=pitch, start=start + index * 0.009,
+                            end=start + beat * 0.30
+                        ))
         else:
             root = notes[0] - 12
             for beat_pos in (0.0, 2.0):
