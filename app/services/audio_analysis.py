@@ -37,20 +37,29 @@ def _estimate_key(chroma: np.ndarray) -> tuple[str | None, float]:
     return scores[0][1], round(max(0.0, scores[0][0]), 3)
 
 
-def _estimate_chord(chroma: np.ndarray) -> tuple[str, float]:
-    """Rank triads by normalized pitch-class fit; confidence is the score margin."""
+def _estimate_chord(
+    chroma: np.ndarray,
+    melody_pitch_classes: list[int] | None = None,
+) -> tuple[str, float]:
+    """Estimate a triad from harmonic chroma, informed by sung melody notes."""
     values = np.asarray(chroma, dtype=np.float64)
     total = float(values.sum())
     if total <= 1e-8:
         return "N", 0.0
     profile = values / total
+    melody = {int(value) % 12 for value in (melody_pitch_classes or [])}
     ranked: list[tuple[float, str]] = []
     for root in range(12):
         for intervals, suffix in (((0, 4, 7), ""), ((0, 3, 7), "m")):
             tones = {(root + interval) % 12 for interval in intervals}
             in_score = sum(float(profile[pitch]) for pitch in tones) / 3.0
             out_score = sum(float(profile[pitch]) for pitch in range(12) if pitch not in tones) / 9.0
-            ranked.append((in_score - 0.35 * out_score, NOTE_NAMES[root] + suffix))
+            score = in_score - 0.35 * out_score
+            if melody:
+                melody_fit = len(melody & tones) / len(melody)
+                melody_out = len(melody - tones) / len(melody)
+                score += 0.16 * (melody_fit - 0.45 * melody_out)
+            ranked.append((score, NOTE_NAMES[root] + suffix))
     ranked.sort(reverse=True)
     best, chord = ranked[0]
     second = ranked[1][0]
@@ -215,6 +224,16 @@ def analyze_audio(
 
         frame_seconds = hop / sr
         bars = max(1, int(np.ceil(duration / bar_seconds)))
+        bar_rms: list[float] = []
+        for bar_index in range(bars):
+            left_sample = int(bar_index * bar_seconds * sr)
+            right_sample = min(y.size, int((bar_index + 1) * bar_seconds * sr))
+            samples = y[left_sample:right_sample]
+            bar_rms.append(
+                round(float(np.sqrt(np.mean(samples.astype(np.float64) ** 2))), 6)
+                if samples.size else 0.0
+            )
+        result["bar_rms"] = bar_rms
         chord_by_bar: list[str] = []
         confidence_by_bar: list[float] = []
         detected_bars = 0
@@ -225,7 +244,11 @@ def analyze_audio(
             if segment.size == 0:
                 chord, confidence = "N", 0.0
             else:
-                chord, confidence = _estimate_chord(segment.sum(axis=0))
+                melody_bars = result.get("melody_pitch_classes_by_bar") or []
+                melody_pcs = melody_bars[bar_index] if bar_index < len(melody_bars) else []
+                chord, confidence = _estimate_chord(
+                    segment.sum(axis=0), melody_pcs
+                )
             chord_by_bar.append(chord)
             confidence_by_bar.append(confidence)
             if chord != "N" and confidence >= 0.10:
