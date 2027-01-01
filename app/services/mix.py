@@ -53,7 +53,7 @@ def mix_vocal_and_instrument(
         "[0:a]aresample=44100,volume=0.82[v];"
         f"[1:a]aresample=44100,volume={gain * 0.82:.5f}[m];"
         "[v][m]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
-        "alimiter=limit=0.72:level=false:attack=5:release=80[out]",
+        "alimiter=limit=0.50:level=false:attack=5:release=80,volume=0.80[out]",
         "-map", "[out]", *codec, str(output),
     ]
     try:
