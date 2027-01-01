@@ -33,23 +33,39 @@ def inspect_audio(path: Path) -> dict:
     }
 
 
-def mix_vocal_and_instrument(vocal: Path, instrument_wav: Path, output: Path) -> Path:
-    """Mix the original vocal with the rendered backing and save WAV or MP3."""
+def mix_vocal_and_instrument(
+    vocal: Path,
+    instrument_wav: Path,
+    output: Path,
+    instrument_gain: float = 0.40,
+) -> Path:
+    """Mix the untouched original vocal with backing at a conservative level."""
+    output.parent.mkdir(parents=True, exist_ok=True)
     if output.suffix.lower() == ".mp3":
         codec = ["-codec:a", "libmp3lame", "-b:a", "192k"]
     else:
         codec = ["-codec:a", "pcm_s16le", "-ar", "44100"]
+    gain = max(0.0, min(1.0, float(instrument_gain)))
     cmd = [
         settings.ffmpeg_bin, "-nostdin", "-y",
         "-i", str(vocal), "-i", str(instrument_wav),
         "-filter_complex",
         "[0:a]aresample=44100,volume=1.0[v];"
-        "[1:a]aresample=44100,volume=0.85[m];"
+        f"[1:a]aresample=44100,volume={gain:.3f}[m];"
         "[v][m]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
         "alimiter=limit=0.95[out]",
-        "-map", "[out]", *codec, str(output)
+        "-map", "[out]", *codec, str(output),
     ]
-    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=180)
+    try:
+        subprocess.run(
+            cmd, check=True, capture_output=True, text=True, timeout=180
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "No FFmpeg diagnostic output").strip()
+        raise RuntimeError(f"FFmpeg mix failed (exit {exc.returncode}): {detail[-1200:]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        detail = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        raise RuntimeError(f"FFmpeg mix timed out after 180 seconds: {detail[-800:]}") from exc
     if not output.exists() or output.stat().st_size <= 44:
         raise RuntimeError(f"FFmpeg did not create a valid mixed file: {output.name}")
     return output
