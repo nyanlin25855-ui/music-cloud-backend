@@ -246,6 +246,7 @@ def audio_test():
         midi = folder / "test-backing.mid"
         backing = folder / "test-backing.wav"
         mixed = folder / "test-mixed.wav"
+        mixed_mp3 = folder / "test-mixed.mp3"
         subprocess.run(
             ["ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i",
              "sine=frequency=220:duration=8", "-ac", "1", "-ar", "44100", str(vocal)],
@@ -260,16 +261,23 @@ def audio_test():
             raise HTTPException(503, "FluidSynth or a General MIDI SoundFont is unavailable")
         backing_check = inspect_audio(backing)
         mix_vocal_and_instrument(vocal, backing, mixed)
+        mix_vocal_and_instrument(vocal, backing, mixed_mp3)
         mixed_check = inspect_audio(mixed)
+        mp3_check = inspect_audio(mixed_mp3)
         if backing_check["rms_dbfs"] < -65:
             raise HTTPException(500, "Backing render is silent")
-        if mixed_check["rms_dbfs"] < -55:
+        if mixed_check["rms_dbfs"] < -55 or mp3_check["rms_dbfs"] < -55:
             raise HTTPException(500, "Vocal + backing mix is too quiet")
+        if mixed_check["peak_dbfs"] >= 0.0 or mp3_check["peak_dbfs"] >= 0.0:
+            raise HTTPException(500, "Mixed audio peak must remain below 0 dBFS")
         return {
             "ok": True,
             "test": "synthetic-vocal-plus-piano-backing",
             "soundfont_found": _find_soundfont() is not None,
             "backing": backing_check,
             "mixed": mixed_check,
+            "mixed_mp3": mp3_check,
+            "instrument_gain": 0.40,
+            "arrangement_sections": arrangement.get("section_by_bar", []),
             "arrangement_bars": len(arrangement["chords"]),
         }
