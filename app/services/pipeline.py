@@ -96,13 +96,29 @@ def run_job(
             )
         _require_file(backing_wav, "Instrument backing track")
 
+        vocal_check = inspect_audio(vocal_path)
         backing_check = inspect_audio(backing_wav)
-        logger.info("job=%s backing_check=%s", job_id, backing_check)
+        logger.info(
+            "job=%s vocal_check=%s backing_check=%s",
+            job_id, vocal_check, backing_check,
+        )
         if backing_check["rms_dbfs"] < -65.0:
             raise RuntimeError(
                 "Rendered backing track is silent "
                 f"(RMS {backing_check['rms_dbfs']} dBFS)."
             )
+
+        # Keep the backing at least 6 dB below the original vocal RMS where
+        # possible. Never raise the configured starting gain above 0.40.
+        level_difference = (
+            vocal_check["rms_dbfs"] - 6.0 - backing_check["rms_dbfs"]
+        )
+        balance_gain = min(0.40, 10.0 ** (level_difference / 20.0))
+        balance_gain = max(0.02, balance_gain)
+        logger.info(
+            "job=%s mix_gain=%.4f vocal_to_backing_target_db=6",
+            job_id, balance_gain,
+        )
 
         update_job(
             job_id,
@@ -110,8 +126,8 @@ def run_job(
             progress=78,
             message="Mixing original vocal with instrument backing",
         )
-        mix_vocal_and_instrument(vocal_path, backing_wav, mixed_wav)
-        mix_vocal_and_instrument(vocal_path, backing_wav, mp3_path)
+        mix_vocal_and_instrument(vocal_path, backing_wav, mixed_wav, instrument_gain=balance_gain)
+        mix_vocal_and_instrument(vocal_path, backing_wav, mp3_path, instrument_gain=balance_gain)
         _require_file(mixed_wav, "Mixed WAV")
         _require_file(mp3_path, "Mixed MP3")
 
@@ -127,6 +143,12 @@ def run_job(
                 f"(WAV RMS {mixed_check['rms_dbfs']} dBFS; "
                 f"MP3 RMS {mp3_check['rms_dbfs']} dBFS)."
             )
+        if mixed_check["peak_dbfs"] >= 0.0 or mp3_check["peak_dbfs"] >= 0.0:
+            raise RuntimeError(
+                "Mixed output peak must remain below 0 dBFS "
+                f"(WAV {mixed_check['peak_dbfs']} dBFS; "
+                f"MP3 {mp3_check['peak_dbfs']} dBFS)."
+            )
         if abs(mp3_check["duration_seconds"] - analysis["duration_seconds"]) > 2.0:
             raise RuntimeError(
                 "The exported MP3 duration does not match the uploaded vocal."
@@ -139,9 +161,12 @@ def run_job(
             "mp3": str(mp3_path),
             "arrangement": arrangement,
             "audio_checks": {
+                "original_vocal": vocal_check,
                 "backing": backing_check,
                 "mixed_wav": mixed_check,
                 "mixed_mp3": mp3_check,
+                "instrument_gain": round(balance_gain, 4),
+                "target_vocal_backing_gap_db": 6.0,
             },
         }
         if analysis.get("warning"):
