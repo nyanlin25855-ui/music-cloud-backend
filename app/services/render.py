@@ -46,7 +46,13 @@ def render_midi(arrangement: dict, output: Path) -> Path:
     beat = bar / 4.0
     t = 0.0
 
+    sections = arrangement.get("section_by_bar") or []
     for bar_index, chord in enumerate(chords):
+        section = sections[bar_index] if bar_index < len(sections) else "verse"
+        velocity_scale = {
+            "intro": 0.68, "verse": 0.82, "pre_chorus": 0.94,
+            "chorus": 1.0, "bridge": 0.78, "outro": 0.62,
+        }.get(section, 0.82)
         notes = chord_to_midi(chord)
         rotation = (bar_index // 2) % min(3, len(notes))
         voicing = notes[rotation:] + [n + 12 for n in notes[:rotation]]
@@ -54,7 +60,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
             for step in range(8):
                 beat_pos = step * 0.5
                 downstroke = step % 2 == 0
-                velocity = 88 if step in (0, 4) else 72 if downstroke else 59
+                velocity = int((88 if step in (0, 4) else 72 if downstroke else 59) * velocity_scale)
                 direction = voicing if downstroke else list(reversed(voicing))
                 for index, pitch in enumerate(direction):
                     start = t + beat_pos * beat + index * 0.012
@@ -63,7 +69,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
                         start=start, end=start + beat * (0.34 if downstroke else 0.27)
                     ))
             main.notes.append(pretty_midi.Note(
-                velocity=74, pitch=max(40, notes[0] - 12),
+                velocity=int(74 * velocity_scale), pitch=max(40, notes[0] - 12),
                 start=t, end=t + beat * 1.5
             ))
         else:
@@ -71,13 +77,13 @@ def render_midi(arrangement: dict, output: Path) -> Path:
             for beat_pos in (0.0, 2.0):
                 start = t + beat_pos * beat
                 main.notes.append(pretty_midi.Note(
-                    velocity=78 if beat_pos == 0 else 68,
+                    velocity=int((78 if beat_pos == 0 else 68) * velocity_scale),
                     pitch=max(36, root if beat_pos == 0 else root + 12),
                     start=start, end=start + beat * 0.88
                 ))
             for pitch in voicing:
                 main.notes.append(pretty_midi.Note(
-                    velocity=42, pitch=pitch,
+                    velocity=int(42 * velocity_scale), pitch=pitch,
                     start=t, end=t + bar * 0.92
                 ))
             pattern = [0, 1, 2, 1, 0, 1, 2, 1]
@@ -86,7 +92,7 @@ def render_midi(arrangement: dict, output: Path) -> Path:
             for step, tone_index in enumerate(pattern):
                 beat_pos = step * 0.5
                 pitch = voicing[tone_index % len(voicing)]
-                velocity = 76 if step in (0, 4) else 59 if step % 2 else 67
+                velocity = int((76 if step in (0, 4) else 59 if step % 2 else 67) * velocity_scale)
                 start = t + beat_pos * beat
                 main.notes.append(pretty_midi.Note(
                     velocity=velocity, pitch=pitch,
@@ -101,14 +107,27 @@ def render_midi(arrangement: dict, output: Path) -> Path:
             name="Bass",
         )
         t = 0.0
-        for chord in chords:
+        for bar_index, chord in enumerate(chords):
+            section = sections[bar_index] if bar_index < len(sections) else "verse"
             tones = chord_to_midi(chord)
             root = tones[0] - 24
             fifth = tones[2] - 24 if len(tones) > 2 else root + 7
-            for beat_pos, pitch in zip((0.0, 1.0, 2.0, 3.0), (root, root, fifth, root + 12)):
+            if section in ("intro", "outro", "bridge"):
+                positions = (0.0, 2.0)
+                pitches = (root, fifth)
+                bass_scale = 0.68
+            elif section == "verse":
+                positions = (0.0, 2.0)
+                pitches = (root, fifth)
+                bass_scale = 0.82
+            else:
+                positions = (0.0, 1.0, 2.0, 3.0)
+                pitches = (root, root, fifth, root + 12)
+                bass_scale = 1.0
+            for beat_pos, pitch in zip(positions, pitches):
                 start = t + beat_pos * beat
                 bass.notes.append(pretty_midi.Note(
-                    velocity=80 if beat_pos in (0.0, 2.0) else 67,
+                    velocity=int((80 if beat_pos in (0.0, 2.0) else 67) * bass_scale),
                     pitch=max(28, pitch), start=start,
                     end=start + beat * 0.78
                 ))
@@ -118,24 +137,28 @@ def render_midi(arrangement: dict, output: Path) -> Path:
         drums = pretty_midi.Instrument(program=0, is_drum=True, name="Drums")
         t = 0.0
         for bar_index, _ in enumerate(chords):
-            for beat_pos in (0.0, 2.0):
+            section = sections[bar_index] if bar_index < len(sections) else "verse"
+            drum_scale = 0.58 if section in ("intro", "outro") else 0.78 if section in ("verse", "bridge") else 1.0
+            kick_positions = (0.0,) if section == "intro" else (0.0, 2.0)
+            for beat_pos in kick_positions:
                 start = t + beat_pos * beat
                 drums.notes.append(pretty_midi.Note(
-                    velocity=84 if beat_pos == 0 else 72,
+                    velocity=int((84 if beat_pos == 0 else 72) * drum_scale),
                     pitch=36, start=start, end=start + 0.12
                 ))
-            for beat_pos in (1.0, 3.0):
-                start = t + beat_pos * beat
-                drums.notes.append(pretty_midi.Note(
-                    velocity=68, pitch=38, start=start, end=start + 0.12
-                ))
-            for step in range(8):
-                start = t + step * 0.5 * beat
-                drums.notes.append(pretty_midi.Note(
-                    velocity=42 if step % 2 else 50,
-                    pitch=42, start=start, end=start + 0.07
-                ))
-            if bar_index % 4 == 3:
+            if section not in ("intro", "outro"):
+                for beat_pos in (1.0, 3.0):
+                    start = t + beat_pos * beat
+                    drums.notes.append(pretty_midi.Note(
+                        velocity=int(68 * drum_scale), pitch=38, start=start, end=start + 0.12
+                    ))
+                for step in range(8):
+                    start = t + step * 0.5 * beat
+                    drums.notes.append(pretty_midi.Note(
+                        velocity=int((42 if step % 2 else 50) * drum_scale),
+                        pitch=42, start=start, end=start + 0.07
+                    ))
+            if section in ("pre_chorus", "chorus") and bar_index % 4 == 3:
                 for step, pitch in enumerate((38, 38, 45, 47)):
                     start = t + (3.0 + step * 0.25) * beat
                     drums.notes.append(pretty_midi.Note(
