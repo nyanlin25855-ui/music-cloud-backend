@@ -60,6 +60,64 @@ def choose_chords(analysis: dict, requested_key: str | None = None) -> list[str]
         chord if chord is not None else fallback[index % len(fallback)]
         for index, chord in enumerate(usable)
     ]
+
+    # Refine each bar against pitch classes extracted from the sung melody.
+    # Prefer chords whose triad tones explain the actual vocal notes, while
+    # retaining the chroma estimate as a modest prior rather than overriding
+    # strong detected chords blindly.
+    melody_bars = analysis.get("melody_pitch_classes_by_bar") or []
+    roots = {
+        "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3,
+        "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8,
+        "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+    }
+
+    def chord_pitch_classes(symbol: str) -> set[int]:
+        root_name = symbol[:2] if len(symbol) > 1 and symbol[1] in "#b" else symbol[:1]
+        root = roots.get(root_name)
+        if root is None:
+            return set()
+        suffix = symbol[len(root_name):].lower()
+        intervals = (0, 3, 7) if suffix.startswith(("m", "min")) else (0, 4, 7)
+        return {(root + step) % 12 for step in intervals}
+
+    melody_used = 0
+    for index, pitch_classes in enumerate(melody_bars[:len(chords)]):
+        observed = {int(value) % 12 for value in pitch_classes}
+        if len(observed) < 2:
+            continue
+        candidates = set(fallback)
+        candidates.update(chord for chord in chords if chord)
+        candidates.update(
+            roots_name + suffix
+            for roots_name in roots
+            for suffix in ("", "m")
+        )
+        ranked = []
+        for candidate in candidates:
+            tones = chord_pitch_classes(candidate)
+            if not tones:
+                continue
+            coverage = len(observed & tones) / len(observed)
+            off_tone = len(observed - tones) / len(observed)
+            score = coverage - 0.22 * off_tone
+            if candidate == chords[index]:
+                score += 0.06
+            if candidate == fallback[index % len(fallback)]:
+                score += 0.025
+            ranked.append((score, candidate))
+        if ranked:
+            ranked.sort(reverse=True)
+            best_score, best_chord = ranked[0]
+            current_tones = chord_pitch_classes(chords[index])
+            current_score = (
+                len(observed & current_tones) / len(observed)
+                - 0.22 * len(observed - current_tones) / len(observed)
+            ) if current_tones else -1.0
+            if best_score >= current_score + 0.12:
+                chords[index] = best_chord
+                melody_used += 1
+
     return chords or list(fallback)
 
 
