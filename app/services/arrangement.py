@@ -17,37 +17,50 @@ PROGRESSIONS = {
     "A#m": ["A#m", "F#", "C#", "G#"], "Bm": ["Bm", "G", "D", "A"],
 }
 
+# Do not treat low-confidence melody-derived triads as reliable chords.
+CHORD_CONFIDENCE_MIN = 0.10
+
 
 def choose_chords(analysis: dict, requested_key: str | None = None) -> list[str]:
-    # Explicit chord symbols in the lyric field take priority.
-    if analysis.get("chords_from_lyrics"):
-        return analysis["chords_from_lyrics"]
+    explicit = analysis.get("chords_from_lyrics") or []
+    if explicit:
+        return [str(chord) for chord in explicit]
 
-    # Prefer chords estimated independently for each bar of the uploaded vocal.
     detected = analysis.get("chord_by_bar") or []
     confidence = analysis.get("chord_confidence_by_bar") or []
-    usable: list[str] = []
-    for index, chord in enumerate(detected):
-        score = float(confidence[index]) if index < len(confidence) else 0.0
-        if chord not in ("", "N", None) and score >= 0.035:
-            usable.append(str(chord))
-        else:
-            usable.append("")
-
-    # Fill uncertain bars from a key-based fallback, but retain confident
-    # bar-level estimates so the accompaniment can change with the vocal.
     key = requested_key or analysis.get("key") or "C"
     fallback = PROGRESSIONS.get(key, PROGRESSIONS["C"])
-    if usable:
-        for index, chord in enumerate(usable):
-            if not chord:
-                usable[index] = fallback[index % len(fallback)]
-        # Remove isolated one-bar chord flips caused by vocal melody notes.
-        for index in range(1, len(usable) - 1):
-            if usable[index - 1] == usable[index + 1] and usable[index] != usable[index - 1]:
-                usable[index] = usable[index - 1]
-        return usable
-    return fallback
+
+    if not detected:
+        return list(fallback)
+
+    usable: list[str | None] = []
+    for index, chord in enumerate(detected):
+        score = float(confidence[index]) if index < len(confidence) else 0.0
+        if chord not in ("", "N", None) and score >= CHORD_CONFIDENCE_MIN:
+            usable.append(str(chord))
+        else:
+            usable.append(None)
+
+    # Replace uncertain bars with the key-based fallback. Smooth only weak
+    # one-bar glitches; never overwrite a neighboring high-confidence chord.
+    for index in range(1, len(usable) - 1):
+        current = usable[index]
+        if current is None:
+            continue
+        left = usable[index - 1]
+        right = usable[index + 1]
+        current_score = float(confidence[index]) if index < len(confidence) else 0.0
+        left_score = float(confidence[index - 1]) if index - 1 < len(confidence) else 0.0
+        right_score = float(confidence[index + 1]) if index + 1 < len(confidence) else 0.0
+        if left == right and current != left and current_score < min(left_score, right_score):
+            usable[index] = left
+
+    chords = [
+        chord if chord is not None else fallback[index % len(fallback)]
+        for index, chord in enumerate(usable)
+    ]
+    return chords or list(fallback)
 
 
 def build_arrangement(
@@ -61,19 +74,28 @@ def build_arrangement(
     duration = max(1.0, float(analysis.get("duration_seconds") or 32))
     bar_seconds = float(analysis.get("bar_seconds") or (240.0 / bpm))
     bars_needed = max(1, math.ceil(duration / bar_seconds))
-    # If audio analysis supplied a per-bar map, keep that map instead of
-    # blindly repeating a four-chord loop across the complete song.
     if len(progression) >= bars_needed:
         chords = progression[:bars_needed]
     else:
         chords = [progression[i % len(progression)] for i in range(bars_needed)]
+
+    detected_bars = int(analysis.get("chord_detected_bars") or 0)
+    if analysis.get("chords_from_lyrics"):
+        chord_source = "lyrics_explicit"
+    elif detected_bars:
+        chord_source = "vocal_chroma_estimate"
+    else:
+        chord_source = "key_fallback"
+
     return {
         "instrument": instrument,
         "style": style,
         "bpm": bpm,
+        "beat_confidence": float(analysis.get("beat_confidence") or 0.0),
         "duration_seconds": duration,
         "bar_seconds": bar_seconds,
         "chords": chords,
+        "chord_source": chord_source,
+        "chord_detected_bars": detected_bars,
         "humanize_ms": 18,
-        "chord_source": "vocal_bar_analysis" if analysis.get("chord_by_bar") else "key_fallback",
     }
