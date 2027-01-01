@@ -39,7 +39,7 @@ def mix_vocal_and_instrument(
     output: Path,
     instrument_gain: float = 0.40,
 ) -> Path:
-    """Mix the untouched original vocal with backing at a conservative level."""
+    """Mix original vocal and backing with headroom; prevent limiter makeup gain."""
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.suffix.lower() == ".mp3":
         codec = ["-codec:a", "libmp3lame", "-b:a", "192k"]
@@ -50,10 +50,10 @@ def mix_vocal_and_instrument(
         settings.ffmpeg_bin, "-nostdin", "-y",
         "-i", str(vocal), "-i", str(instrument_wav),
         "-filter_complex",
-        "[0:a]aresample=44100,volume=1.0[v];"
-        f"[1:a]aresample=44100,volume={gain:.3f}[m];"
+        "[0:a]aresample=44100,volume=0.82[v];"
+        f"[1:a]aresample=44100,volume={gain * 0.82:.5f}[m];"
         "[v][m]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
-        "alimiter=limit=0.95[out]",
+        "alimiter=limit=0.72:level=false:attack=5:release=80[out]",
         "-map", "[out]", *codec, str(output),
     ]
     try:
