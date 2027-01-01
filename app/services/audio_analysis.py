@@ -100,7 +100,11 @@ def analyze_audio(
         "chord_by_bar": [],
         "chord_confidence_by_bar": [],
         "chord_detected_bars": 0,
-        "engine": "numpy-log-chroma-v3",
+        "melody_note_by_bar": [],
+        "melody_pitch_classes_by_bar": [],
+        "melody_confidence_by_bar": [],
+        "melody_engine": "librosa-yin-v1",
+        "engine": "numpy-log-chroma-v3+yin-melody",
     }
 
     def report(value: int) -> None:
@@ -154,6 +158,54 @@ def analyze_audio(
                 chroma_frames[start_index, pitch] = float(spectrum[pitch_classes == pitch].sum())
             if start_index % 500 == 0:
                 report(min(33, 20 + int(13 * start_index / max(1, frame_count))))
+
+        # Extract the dominant vocal melody independently of harmonic overtones.
+        try:
+            import librosa
+
+            yin_hop = 512
+            f0 = librosa.yin(
+                y.astype(np.float32, copy=False),
+                fmin=65.0,
+                fmax=1000.0,
+                sr=sr,
+                frame_length=2048,
+                hop_length=yin_hop,
+            )
+            yin_times = librosa.times_like(f0, sr=sr, hop_length=yin_hop)
+            yin_midi = 69.0 + 12.0 * np.log2(np.maximum(f0, 1e-6) / 440.0)
+            yin_valid = np.isfinite(yin_midi) & (f0 >= 65.0) & (f0 <= 1000.0)
+            note_by_bar: list[str | None] = []
+            pcs_by_bar: list[list[int]] = []
+            melody_confidence: list[float] = []
+            for bar_index in range(max(1, int(np.ceil(duration / bar_seconds)))):
+                left_time = bar_index * bar_seconds
+                right_time = (bar_index + 1) * bar_seconds
+                mask = (yin_times >= left_time) & (yin_times < right_time) & yin_valid
+                notes = np.rint(yin_midi[mask]).astype(int)
+                if notes.size < 3:
+                    note_by_bar.append(None)
+                    pcs_by_bar.append([])
+                    melody_confidence.append(0.0)
+                    continue
+                values, counts = np.unique(notes, return_counts=True)
+                order = np.argsort(counts)[::-1]
+                selected = values[order[:min(5, len(order))]]
+                selected_pcs = sorted({int(note % 12) for note in selected})
+                note_by_bar.append(
+                    NOTE_NAMES[int(values[order[0]] % 12)] +
+                    str(int(values[order[0]] // 12 - 1))
+                )
+                pcs_by_bar.append(selected_pcs)
+                expected = max(1.0, bar_seconds * sr / yin_hop)
+                melody_confidence.append(round(float(min(1.0, notes.size / (expected * 0.25))), 3))
+            result["melody_note_by_bar"] = note_by_bar
+            result["melody_pitch_classes_by_bar"] = pcs_by_bar
+            result["melody_confidence_by_bar"] = melody_confidence
+        except Exception as exc:
+            result["melody_warning"] = (
+                f"Melody extraction unavailable: {type(exc).__name__}: {exc}"
+            )
 
         global_chroma = chroma_frames.sum(axis=0)
         if global_chroma.sum() > 0:
