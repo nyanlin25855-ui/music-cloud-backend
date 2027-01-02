@@ -90,7 +90,7 @@ def run_job(
         rendered_wav = render_wav(midi_path, backing_wav)
         if rendered_wav is None:
             raise RuntimeError(
-                "Piano/Guitar audio rendering is unavailable: FluidSynth or "
+                "Acoustic guitar audio rendering is unavailable: FluidSynth or "
                 "the General MIDI SoundFont was not found. No vocal-only MP3 "
                 "will be marked as completed."
             )
