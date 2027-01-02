@@ -39,7 +39,7 @@ def mix_vocal_and_instrument(
     output: Path,
     instrument_gain: float = 0.40,
 ) -> Path:
-    """Mix original vocal and backing with headroom; prevent limiter makeup gain."""
+    """Keep the source vocal at unity gain; blend sampled guitar underneath."""
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.suffix.lower() == ".mp3":
         codec = ["-codec:a", "libmp3lame", "-b:a", "192k"]
@@ -50,22 +50,20 @@ def mix_vocal_and_instrument(
         settings.ffmpeg_bin, "-nostdin", "-y",
         "-i", str(vocal), "-i", str(instrument_wav),
         "-filter_complex",
-        "[0:a]aresample=44100,volume=0.82[v];"
-        f"[1:a]aresample=44100,volume={gain * 0.82:.5f}[m];"
-        "[v][m]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
-        "alimiter=limit=0.50:level=false:attack=5:release=80,volume=0.80[out]",
+        "[0:a]aresample=44100,volume=1.0[v];"
+        f"[1:a]aresample=44100,volume={gain:.5f}[g];"
+        "[v][g]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+        "alimiter=limit=0.98:level=false:attack=5:release=80[out]",
         "-map", "[out]", *codec, str(output),
     ]
     try:
-        subprocess.run(
-            cmd, check=True, capture_output=True, text=True, timeout=180
-        )
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=240)
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "No FFmpeg diagnostic output").strip()
         raise RuntimeError(f"FFmpeg mix failed (exit {exc.returncode}): {detail[-1200:]}") from exc
     except subprocess.TimeoutExpired as exc:
         detail = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        raise RuntimeError(f"FFmpeg mix timed out after 180 seconds: {detail[-800:]}") from exc
+        raise RuntimeError(f"FFmpeg mix timed out: {detail[-800:]}") from exc
     if not output.exists() or output.stat().st_size <= 44:
         raise RuntimeError(f"FFmpeg did not create a valid mixed file: {output.name}")
     return output
