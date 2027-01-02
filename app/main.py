@@ -104,7 +104,7 @@ async def create_music_job(
     
     lyrics: str = Form(""),
     
-    instrument: str = Form("piano"),
+    instrument: str = Form("guitar"),
     
     key: str | None = Form(None),
     
