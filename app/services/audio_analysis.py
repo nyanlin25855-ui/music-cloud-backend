@@ -125,6 +125,8 @@ def analyze_audio(
     try:
         sr = 22050
         report(16)
+        # Advance immediately so the UI does not appear frozen while FFmpeg decodes.
+        report(17)
         decoded = subprocess.run(
             [
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
@@ -133,9 +135,10 @@ def analyze_audio(
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=150,
+            timeout=300,
             check=True,
         )
+        report(18)
         y = np.frombuffer(decoded.stdout, dtype="<i2").astype(np.float32) / 32768.0
         if y.size < sr:
             raise ValueError("Audio is empty or shorter than one second.")
@@ -259,7 +262,7 @@ def analyze_audio(
         result["chord_detected_bars"] = detected_bars
         report(35)
     except subprocess.TimeoutExpired:
-        result["warning"] = "Audio decoding took too long (150 seconds). Try a shorter MP3 or WAV file."
+        result["warning"] = "Audio decoding took too long (300 seconds). Try a shorter MP3 or WAV file."
     except subprocess.CalledProcessError as exc:
         detail = exc.stderr.decode("utf-8", errors="replace")[-500:] if exc.stderr else "Unknown FFmpeg error"
         result["warning"] = f"Audio decoding failed: {detail}"
