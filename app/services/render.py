@@ -19,11 +19,8 @@ def _find_soundfont() -> Path | None:
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             return Path(candidate)
-    for root in (Path("/usr/share/sounds"), Path("/usr/share/soundfonts")):
-        if root.exists():
-            found = list(root.rglob("*.sf2"))
-            if found:
-                return found[0]
+    # Prefer the known General MIDI SoundFont shipped in the Render image.
+    # Avoid choosing an arbitrary SF2 whose guitar patch may be missing or unsuitable.
     return None
 
 
@@ -125,19 +122,19 @@ def render_wav(midi_path: Path, output: Path) -> Path | None:
     command = [
         fluidsynth, "-ni", "-g", "0.85",
         "-o", "synth.cpu-cores=1",
-        "-o", "synth.polyphony=64",
+        "-o", "synth.polyphony=48",
         "-o", "synth.chorus.active=0",
         "-o", "synth.reverb.active=1",
         str(soundfont), str(midi_path),
         "-F", str(output), "-r", "44100",
     ]
     try:
-        subprocess.run(command, check=True, capture_output=True, text=True, timeout=420)
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=300)
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "No FluidSynth diagnostic output").strip()
         raise RuntimeError(f"FluidSynth render failed: {detail[-1200:]}") from exc
     except subprocess.TimeoutExpired as exc:
-        detail = exc.stderr if isinstance(exc.stderr, str) else "render exceeded 420 seconds"
+        detail = exc.stderr if isinstance(exc.stderr, str) else "render exceeded 300 seconds"
         raise RuntimeError(f"FluidSynth render timed out: {detail[-800:]}") from exc
     if not output.exists() or output.stat().st_size <= 44:
         raise RuntimeError("FluidSynth produced an empty backing track")
